@@ -555,6 +555,19 @@ DEVICE_SELECTS = [
         mqtt_cmd=SolixMqttCommands.ac_output_mode_select,
     ),
     AnkerSolixSelectDescription(
+        # S5000 (AS510) 3-state AC output: Off / 120 V / 240 V (binary switch excluded)
+        key="as510_ac_output_mode",
+        translation_key="as510_ac_output_mode",
+        json_key="ac_output_power_switch",
+        entity_category=EntityCategory.CONFIG,
+        value_fn=lambda d, jk: d.get(jk),
+        exclude_fn=lambda s, d: not (
+            ({d.get("type")} - s) and d.get("device_pn") == "AS510"
+        ),
+        mqtt=True,
+        mqtt_cmd=SolixMqttCommands.ac_output_switch,
+    ),
+    AnkerSolixSelectDescription(
         key="dc_12v_output_mode",
         translation_key="dc_12v_output_mode",
         json_key="dc_12v_output_mode",

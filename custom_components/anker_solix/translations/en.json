@@ -866,6 +866,14 @@
                     "smart": "Smart"
                 }
             },
+            "as510_ac_output_mode": {
+                "name": "AC output mode",
+                "state": {
+                    "off": "Off",
+                    "ac_120v": "120 V",
+                    "ac_240v": "240 V"
+                }
+            },
             "pps_usage_mode": {
                 "name": "Usage mode",
                 "state": {

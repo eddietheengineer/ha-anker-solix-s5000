@@ -64,6 +64,7 @@ class AnkerSolixPicturePath:
     AE100: str = str(Path(IMAGEPATH) / "Power_Dock_AE100_pub.png")
 
     A1782: str = str(Path(IMAGEPATH) / "Solarbank_PPS_F3000_A1782.png")
+    AS510: str = str(Path(IMAGEPATH) / "Solarbank_PPS_F3000_A1782.png")
 
     A1722: str = str(Path(IMAGEPATH) / "PPS_C300_A1722_pub.png")
     A1723: str = str(Path(IMAGEPATH) / "PPS_C200_A1723_A1725_pub.png")
