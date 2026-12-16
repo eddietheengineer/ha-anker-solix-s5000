@@ -12,7 +12,6 @@ from aiohttp import ClientSession
 
 from .apibase import AnkerSolixBaseApi
 from .apitypes import (
-    API_CHARGING_ENDPOINTS,
     API_ENDPOINTS,
     API_FILEPREFIXES,
     PowerdockStatus,
@@ -30,6 +29,7 @@ from .apitypes import (
     SolixDeviceNames,
     SolixDeviceStatus,
     SolixDeviceType,
+    SolixEmsUsageMode,
     SolixGridStatus,
     SolixNetworkStatus,
     SolixOcppConnectionStatus,
@@ -77,6 +77,8 @@ class AnkerSolixApi(AnkerSolixBaseApi):
         device_pv_energy_daily,
         energy_analysis,
         energy_daily,
+        energy_v2_analysis,
+        energy_v2_daily,
         get_device_charge_order_stats,
         get_device_energy_offset,
         get_device_pv_statistics,
@@ -163,6 +165,7 @@ class AnkerSolixApi(AnkerSolixBaseApi):
                     device["owner_user_id"] = value
             calc_capacity = False  # Flag whether capacity may need recalculation
             cap_change = False  # Flag whether capacity change was identified
+            update_group = False
             for key, value in devData.items():
                 try:
                     if key in ["product_code", "device_pn"] and value:
@@ -260,6 +263,7 @@ class AnkerSolixApi(AnkerSolixBaseApi):
                         "relate_type",
                         "intgr_device",
                         "feature_switch",
+                        "function_switch",
                         "pv_name",
                         "pv_power",
                         "group_info",
@@ -280,13 +284,24 @@ class AnkerSolixApi(AnkerSolixBaseApi):
                             ):
                                 # mark power limit option as Auto if empty like in app
                                 device[key] = value or ["Auto"]
-                        elif key == "feature_switch":
+                        elif key in ["feature_switch", "function_switch"]:
                             # keep existing features, just update with new features provided
                             device[key] = (device.get(key) or {}) | (value or {})
                         elif key == "relate_type":
                             if "wifi" not in (value or []):
                                 device["is_passive"] = True
                             device[key] = value
+                        elif key == "group_info":
+                            device[key] = value
+                            if (value or {}).get("group_id"):
+                                if value.get("is_main_device"):
+                                    update_group = device.get("group_main_sn") != sn
+                                    device["group_main_sn"] = sn
+                                else:
+                                    update_group = (
+                                        device.get("is_subdevice") is not True
+                                    )
+                                    device["is_subdevice"] = True
                         else:
                             device[key] = value
                     elif (
@@ -337,6 +352,9 @@ class AnkerSolixApi(AnkerSolixBaseApi):
                             "img_url",
                             "currency",
                             "ip_region",
+                            "branch_conf_soc",
+                            "other_load_power",
+                            "ats_load_power",
                         ]
                         and value
                     ):
@@ -394,7 +412,7 @@ class AnkerSolixApi(AnkerSolixBaseApi):
                                         )
                                     }
                                 )
-                    elif key == "battery_power" and value:
+                    elif key in ["battery_power", "bat_soc"] and value:
                         # This is a percentage value for the battery state of charge, not power
                         calc_capacity |= device.get("battery_soc") != str(value)
                         device["battery_soc"] = str(value)
@@ -416,11 +434,12 @@ class AnkerSolixApi(AnkerSolixBaseApi):
                             "micro_inverter_low_power_limit",
                             "grid_to_battery_power",
                             "pei_heating_power",
+                            "bat_temperature",
                         ]
                     ):
                         if (
-                            value != ""
-                            and value is not None
+                            value is not None
+                            and str(value)
                             and key
                             in getattr(
                                 SolarbankDeviceMetrics,
@@ -479,6 +498,35 @@ class AnkerSolixApi(AnkerSolixBaseApi):
                         # This key is only used as trigger for customization to recalculate modified capacity dependent values
                         device[key] = value
                         cap_change = True
+                    elif key == "pv_list" and value:
+                        # convert PV list into consistent mapping as used for other devices
+                        names = device.get("pv_name") or {}
+                        for idx, pv in enumerate(value, 1):
+                            device[f"solar_power_{idx}"] = str(pv.get("pv_power", ""))
+                            names[f"pv{idx}_name"] = str(pv.get("pv_name", ""))
+                        device["pv_name"] = names
+                    elif key == "bms_list" and value:
+                        # convert bms list into mapping for proper merge of MQTT data
+                        expansions = device.get("expansions") or {}
+                        for idx, bms in enumerate(value, 1):
+                            expansions[bms.get("bms_sn", "")] = bms | {"index": idx}
+                        device["expansions"] = expansions
+                    elif key == "branch_list" and value:
+                        # convert branch list into mapping for proper merge of MQTT data
+                        circuits = device.get("circuits") or {}
+                        for branch in value:
+                            idx = branch.get("id", 0)
+                            if (merge := branch.get("merge_branche")) == 2:
+                                # first of 2 merged branches
+                                peers = [idx + 1]
+                            elif merge == 1:
+                                # last of 2 merged branches
+                                peers = [idx - 1]
+                            elif merge == 0:
+                                # single branch
+                                peers = []
+                            circuits[str(idx)] = branch | {"peers": peers}
+                        device["circuits"] = circuits
                     # solarbank info shows the load preset per device, which is identical to device parallel_home_load for 2 solarbanks, or current homeload for single solarbank
                     elif key in ["set_load_power", "parallel_home_load"] and value:
                         # Value may include unit, remove unit to have content consistent
@@ -660,9 +708,6 @@ class AnkerSolixApi(AnkerSolixBaseApi):
                             device[key].update(dict(value))
                         else:
                             device[key] = dict(value)
-                    elif key == "ems_mode" and isinstance(value, dict):
-                        # EMS mode config for standalone PPS (TOU schedule, mode, battery reserve)
-                        device[key] = dict(value)
                     elif key == "solar_info" and isinstance(value, dict):
                         # remove unnecessary keys from solar_info
                         keylist = value.keys()
@@ -1060,6 +1105,31 @@ class AnkerSolixApi(AnkerSolixBaseApi):
                                 device["set_system_output_power"] = sys_power
                                 if not devData.get("parallel_home_load") and dev_power:
                                     device["set_output_power"] = dev_power
+                    # EMS schedule is a site wide or standalone device setting. To handle controllable entities per device, the schedule
+                    # is copied to relevant devices and data extracted according to actual time and defined plans
+                    elif key == "ems_schedule" and isinstance(value, dict):
+                        device[key] = dict(value)
+                        # set default presets for no active schedule slot
+                        # TODO: Implement further extracts once respective plan changes are supported
+                        mode_type = value.get("mode_type") or (
+                            SolixEmsUsageMode.standard_ups.value
+                            if SolixDeviceType.PPS.value
+                            else SolixEmsUsageMode.custom.value
+                        )
+                        # define default presets, will be updated if active slot found for mode
+                        device.update(
+                            {
+                                "preset_usage_mode": mode_type,
+                                # "preset_system_output_power": value.get(
+                                #     "default_home_load"
+                                # )
+                                # or SolixDefaults.PRESET_NOSCHEDULE
+                                # if mode_type == SolarbankUsageMode.manual.value
+                                # else 0
+                                # if mode_type == SolarbankUsageMode.smartplugs.value
+                                # else None,
+                            }
+                        )
 
                     # PPS specific keys
                     elif (
@@ -1169,14 +1239,13 @@ class AnkerSolixApi(AnkerSolixBaseApi):
                                 ),
                             }
                         )
-                    elif (
-                        key
-                        in [
-                            "photovoltaic_to_grid_power",
-                            "grid_to_home_power",
-                        ]
-                        and value
-                    ):
+                    elif key in [
+                        "photovoltaic_to_grid_power",
+                        "grid_to_home_power",
+                        "meter_phase",
+                        "meter_l1_power",
+                        "meter_l2_power",
+                    ] and (value or value == 0):
                         device[key] = str(value)
 
                     # smartplug specific keys
@@ -1418,6 +1487,24 @@ class AnkerSolixApi(AnkerSolixBaseApi):
                     if "battery_energy" not in device:
                         # leave energy empty until it can be calculated
                         device["battery_energy"] = ""
+            # check that main device is defined for all sub devices
+            if update_group:
+                if group_id := (device.get("group_info") or {}).get("group_id"):
+                    group_devs = [
+                        d
+                        for d in self.devices.values()
+                        if group_id == (d.get("group_info") or {}).get("group_id")
+                    ]
+                    if main_sn := device.get("group_main_sn") or (
+                        [
+                            d
+                            for d in group_devs
+                            if d.get("group_info").get("is_main_device")
+                        ]
+                        or [{}]
+                    )[0].get("group_main_sn"):
+                        for dev in [d for d in group_devs if d.get("is_subdevice")]:
+                            dev["group_main_sn"] = main_sn
 
             self.devices[str(sn)] = device
         return sn
@@ -1606,24 +1693,32 @@ class AnkerSolixApi(AnkerSolixBaseApi):
             # always add fixed price
             options.add(SolixPriceTypes.FIXED.value)
             # add options if required plan defined in schedule
-            if sn := next(
-                iter(
-                    (site.get("solarbank_info") or {}).get("solarbank_list")
-                    or (site.get("solarbank_pps_info") or {}).get("pps_list")
-                    or []
-                ),
-                {},
-            ).get("device_sn"):
-                schedule = (self.devices.get(sn) or {}).get("schedule") or {}
+            if site.get("power_site_type", 0) >= 15:
+                # TODO: Add price options once they are clear for newer systems
+                schedule = next(
+                    self.get_ems_mode_site_devices(site_id=siteId).values(), {}
+                ).get("ems_schedule", {})
+                if schedule.get("use_time"):
+                    options.add(SolixPriceTypes.USE_TIME.value)
             else:
-                schedule = {}
-            details = site.get("site_details") or {}
-            if schedule.get(SolarbankRatePlan.use_time) or details.get(
-                SolixPriceTypes.USE_TIME.value
-            ):
-                options.add(SolixPriceTypes.USE_TIME.value)
-            if schedule.get("dynamic_price") or details.get("dynamic_price"):
-                options.add(SolixPriceTypes.DYNAMIC.value)
+                if sn := next(
+                    iter(
+                        (site.get("solarbank_info") or {}).get("solarbank_list")
+                        or (site.get("solarbank_pps_info") or {}).get("pps_list")
+                        or []
+                    ),
+                    {},
+                ).get("device_sn"):
+                    schedule = (self.devices.get(sn) or {}).get("schedule") or {}
+                else:
+                    schedule = {}
+                details = site.get("site_details") or {}
+                if schedule.get(SolarbankRatePlan.use_time) or details.get(
+                    SolixPriceTypes.USE_TIME.value
+                ):
+                    options.add(SolixPriceTypes.USE_TIME.value)
+                if schedule.get("dynamic_price") or details.get("dynamic_price"):
+                    options.add(SolixPriceTypes.DYNAMIC.value)
         return options
 
     async def get_homepage(self, fromFile: bool = False) -> dict:
@@ -1999,10 +2094,8 @@ class AnkerSolixApi(AnkerSolixBaseApi):
             toFile=toFile,
         )
 
-    async def get_device_fittings(
-        self, siteId: str, deviceSn: str, fromFile: bool = False
-    ) -> dict:
-        r"""Get device fittings.
+    async def get_device_fittings(self, deviceSn: str, fromFile: bool = False) -> dict:
+        r"""Get device fittings for owned devices.
 
         Example data:
         {"data": [{
@@ -2011,7 +2104,7 @@ class AnkerSolixApi(AnkerSolixBaseApi):
             "bt_ble_id": "","bt_ble_mac": "FC1CEA253CDB","link_time": 1707127936
         }]}
         """
-        data = {"site_id": siteId, "device_sn": deviceSn}
+        data = {"device_sn": deviceSn}
         if fromFile:
             resp = await self.apisession.loadFromFile(
                 Path(self.testDir())
@@ -2911,161 +3004,3 @@ class AnkerSolixApi(AnkerSolixBaseApi):
         return await self.get_device_pv_total_statistics(
             deviceSn=deviceSn, fromFile=toFile
         )
-
-    async def get_ems_mode(self, deviceSn: str, fromFile: bool = False) -> dict:
-        """Get the EMS (Energy Management System) mode configuration for a standalone PPS device.
-
-        Example data:
-        {"mode_type": 5, "sub_mode": {"battery_reserve": 0}, "use_time": [
-            {"sea": {"start_month": 11, "end_month": 3},
-             "weekday": [{"start_time": 0, "end_time": 5, "type": 3},
-                         {"start_time": 5, "end_time": 10, "type": 1}],
-             "weekend": [{"start_time": 0, "end_time": 24, "type": 3}],
-             "weekday_price": [{"price": "0.09312", "type": 3, "sell_price": ""}],
-             "weekend_price": [{"price": "0.09312", "type": 3, "sell_price": ""}],
-             "unit": "$", "is_same": False}]}
-        }
-        """
-        data = {"identifier_id": deviceSn, "scenario_type": 1}
-        if fromFile:
-            resp = await self.apisession.loadFromFile(
-                Path(self.testDir())
-                / f"{API_FILEPREFIXES['get_ems_mode']}_{deviceSn}.json"
-            )
-        else:
-            resp = await self.apisession.request(
-                "post", API_ENDPOINTS["get_ems_mode"], json=data
-            )
-        # update devices dict with the EMS mode config and return it
-        if data := resp.get("data") or {}:
-            self._update_dev({"device_sn": deviceSn, "ems_mode": data})
-        return data
-
-    async def set_ems_mode(
-        self,
-        deviceSn: str,
-        modeType: int,
-        subMode: dict,
-        useTime: list | None = None,
-        customRatePlanInfo: dict | None = None,
-        toFile: bool = False,
-    ) -> bool | dict:
-        """Set the EMS (Energy Management System) mode configuration for a standalone PPS device.
-
-        Mode types: 3=Custom rate plan, 5=Regular TOU schedule, 12=Standard
-        SubMode must contain battery_reserve (int, 0-100).
-        For mode 3 (custom), customRatePlanInfo with custom_data_list is required.
-        For mode 5 (TOU), useTime must be the seasonal schema the device enforces
-        (see docs/API_DISCOVERY_FINDINGS.md): a list of season blocks, each with a
-        month range ("sea") and per-day tariff slots ("weekday"/"weekend"). The flat
-        {start_time, end_time, type} list is accepted by the cloud but ignored for
-        enforcement, so it is rejected here.
-
-        Example input for mode 5:
-        {"identifier_id": "SN", "scenario_type": 1, "mode_type": 5,
-         "sub_mode": {"battery_reserve": 0},
-         "use_time": [{"sea": {"start_month": 11, "end_month": 3},
-                       "weekday": [{"start_time": 0, "end_time": 5, "type": 3},
-                                   {"start_time": 5, "end_time": 10, "type": 1}],
-                       "weekend": [{"start_time": 0, "end_time": 24, "type": 3}],
-                       "weekday_price": [{"price": "0.09312", "type": 3, "sell_price": ""}],
-                       "weekend_price": [{"price": "0.09312", "type": 3, "sell_price": ""}],
-                       "unit": "$", "is_same": False}]}
-        """
-        # Validate parameters
-        if not isinstance(modeType, int) or modeType not in [3, 5, 12]:
-            return False
-        if not isinstance(subMode, dict):
-            return False
-        # Clamp battery_reserve to valid range
-        if not isinstance(subMode.get("battery_reserve"), int):
-            return False
-        subMode = subMode.copy()
-        subMode["battery_reserve"] = max(0, min(100, subMode["battery_reserve"]))
-        # Validate mode-specific requirements
-        if modeType == 3:
-            if not isinstance(customRatePlanInfo, dict) or not (
-                customRatePlanInfo.get("custom_data_list")
-            ):
-                return False
-        elif modeType == 5:
-            # use_time must be the seasonal schema the device enforces (see
-            # docs/API_DISCOVERY_FINDINGS.md): a list of season blocks, each with a
-            # month range ("sea") and per-day tariff slots ("weekday"/"weekend").
-            # Rejects the flat slot list (no "sea") and empty schedules, both of
-            # which the cloud accepts but that fail to enforce or wipe the plan.
-            if not isinstance(useTime, list) or not useTime:
-                return False
-            for season in useTime:
-                if not isinstance(season, dict):
-                    return False
-                sea = season.get("sea")
-                if not isinstance(sea, dict) or not all(
-                    isinstance(sea.get(k), int) for k in ("start_month", "end_month")
-                ):
-                    return False
-                schedules = [
-                    schedule
-                    for schedule in (season.get("weekday"), season.get("weekend"))
-                    if isinstance(schedule, list)
-                ]
-                if not any(schedules):
-                    return False
-                for slots in schedules:
-                    for slot in slots:
-                        if not isinstance(slot, dict):
-                            return False
-                        if not isinstance(
-                            slot.get("start_time"), int
-                        ) or not isinstance(slot.get("end_time"), int):
-                            return False
-                        if not isinstance(slot.get("type"), int) or slot[
-                            "type"
-                        ] not in (1, 2, 3, 4):
-                            return False
-        # Prepare payload
-        data = {
-            "identifier_id": deviceSn,
-            "scenario_type": 1,
-            "mode_type": modeType,
-            "sub_mode": subMode,
-        }
-        if modeType == 3 and customRatePlanInfo:
-            data["custom_rate_plan_info"] = customRatePlanInfo
-        elif modeType == 5 and useTime:
-            data["use_time"] = useTime
-        if toFile:
-            # Write updated response to file for testing purposes
-            if not await self.apisession.saveToFile(
-                Path(self.testDir())
-                / f"{API_FILEPREFIXES['set_ems_mode']}_modified_{deviceSn}.json",
-                data={"code": 0, "msg": "success!", "data": data},
-            ):
-                return False
-        else:
-            # Make the Api call and check for return code
-            code = (
-                await self.apisession.request(
-                    "post", API_ENDPOINTS["set_ems_mode"], json=data
-                )
-            ).get("code")
-            if not isinstance(code, int) or int(code) != 0:
-                return False
-        # Return refreshed data
-        return await self.get_ems_mode(deviceSn=deviceSn, fromFile=toFile)
-
-    async def enable_storm_guard(self, deviceSn: str) -> bool:
-        """Enable storm guard (auto disaster protection) for a standalone device.
-
-        Note: This is write-only; there is no GET readback for storm guard status.
-        Returns True if the request succeeded, False otherwise.
-        """
-        data = {"identifier_id": deviceSn, "type": 1}
-        code = (
-            await self.apisession.request(
-                "post",
-                API_CHARGING_ENDPOINTS["set_site_device_disaster"],
-                json=data,
-            )
-        ).get("code")
-        return isinstance(code, int) and code == 0

@@ -4,6 +4,7 @@ import asyncio
 from base64 import b64decode, b64encode
 from collections.abc import Callable
 import contextlib
+import copy
 from datetime import datetime, timedelta
 from functools import partial
 import json
@@ -24,7 +25,9 @@ from .mqttcmdmap import (
     BYTES,
     COMMAND_LIST,
     COMMAND_NAME,
+    COMMAND_PARAMETERS,
     EMBEDDED,
+    JSON,
     LENGTH,
     MASK_STATE,
     MASK_VALUE,
@@ -77,6 +80,25 @@ class AnkerSolixMqttSession:
         # Variable to exchange MID for connections
         self.mids: dict = {}
         self.testdir: str = self.apisession.testDir()
+        # Map known BT MACs to device SN and PN
+        self.bt_map: dict = {}
+
+    def update_bt_map(
+        self,
+        device_map: dict,
+    ) -> None:
+        """Update the BT MAC mapping based on provided device map."""
+        if not isinstance(device_map, dict):
+            device_map = {}
+        self.bt_map = {
+            mac.replace(":",""): {
+                key: item
+                for key, item in dev.items()
+                if key in ["device_sn", "device_pn"]
+            }
+            for dev in device_map.values()
+            if (mac := dev.get("bt_ble_mac"))
+        }
 
     def on_connect(
         self,
@@ -85,7 +107,7 @@ class AnkerSolixMqttSession:
         flags: mqtt.ConnectFlags,
         reason_code: mqtt.ReasonCode,
         properties: mqtt.Properties | None,
-    ):
+    ) -> None:
         """Define callback when the client receives a CONNACK response from the server."""
         if reason_code.is_failure:
             self._logger.error(
@@ -127,7 +149,7 @@ class AnkerSolixMqttSession:
 
     def on_message(
         self, client: mqtt.Client, userdata: mqtt.Any, msg: mqtt.MQTTMessage
-    ):
+    ) -> None:
         """Define callback when a PUBLISH message is received from the server."""
         # update mqtt stats
         self.mqtt_stats.add_bytes(count=len(msg.payload))
@@ -184,7 +206,7 @@ class AnkerSolixMqttSession:
             hd = None
             if "data" in payload:
                 # structure hex data and extract values
-                hd = DeviceHexData(model=model, hexbytes=data)
+                hd = DeviceHexData(model=model, mac_map=self.bt_map, hexbytes=data)
             elif "trans" in payload:
                 # structure json data and extract values
                 hd = DeviceJsonData(model=model, hexbytes=data)
@@ -204,7 +226,7 @@ class AnkerSolixMqttSession:
             elif device_sn and model:
                 extracted_values = hd.values()
                 # get embedded data from other devices
-                if embedded_list := extracted_values.get(EMBEDDED):
+                if (embedded_list := extracted_values.get(EMBEDDED)) is not None:
                     for edata in embedded_list:
                         embedded_sn = edata.get("sn", "")
                         device = self.mqtt_data.get(embedded_sn) or {}
@@ -245,7 +267,7 @@ class AnkerSolixMqttSession:
         flags: mqtt.ConnectFlags,
         reason_code: mqtt.ReasonCode,
         properties: mqtt.Properties | None,
-    ):
+    ) -> None:
         """Define callback when the client disconnects from the server."""
         self._logger.debug(
             "Api %s MQTT session client disconnected from Anker Solix MQTT server: %s(%s)",
@@ -261,7 +283,7 @@ class AnkerSolixMqttSession:
         mid: int,
         reason_code_list: list[mqtt.ReasonCode],
         properties: mqtt.Properties | None,
-    ):
+    ) -> None:
         """Define callback when the client subscribes to a topic."""
         # lookup the message ID for subscriped topic
         topic = self.mids.pop(str(mid), None)
@@ -292,7 +314,7 @@ class AnkerSolixMqttSession:
         mid: int,
         reason_code_list: list[mqtt.ReasonCode],
         properties: mqtt.Properties | None,
-    ):
+    ) -> None:
         """Define callback when the client unsubscribes from a topic."""
         # lookup the message ID for subscriped topic
         topic = self.mids.pop(str(mid), None)
@@ -321,7 +343,7 @@ class AnkerSolixMqttSession:
         mid: int,
         reason_code: mqtt.ReasonCode,
         properties: mqtt.Properties,
-    ):
+    ) -> None:
         """Define callback when the client publishes a message."""
         if reason_code and reason_code.is_failure:
             self._logger.error(
@@ -361,58 +383,49 @@ class AnkerSolixMqttSession:
             topic = f"{'cmd' if publish else 'dt'}/{self.mqtt_info.get('app_name')}/{pn}/{sn}/"
         return topic
 
-    def get_command_data(
-        self,
-        command: str = SolixMqttCommands.realtime_trigger,
-        parameters: dict | None = None,
-        model: str | None = None,
-        dynamic_descriptions: dict | None = None,
-    ) -> str | None:
-        """Compose the hex data for MQTT publish payload to Anker Solix devices."""
-        if hexdata := generate_mqtt_command(
-            command=command,
-            parameters=parameters,
-            model=model,
-            dynamic_descriptions=dynamic_descriptions,
-        ):
-            self._logger.debug(
-                "Api %s MQTT session generated hexdata for device%s command %s:\n%s",
-                self.apisession.nickname,
-                " " + str(model) if model else "",
-                command,
-                hexdata.hex(":"),
-            )
-            return hexdata.hex()
-        return None
-
     def publish(
         self,
         deviceDict: dict,
-        hexbytes: bytearray | bytes | str,
-        cmd: int = 17,
+        hexbytes: bytearray | bytes | str | None = None,
+        jsondata: dict | str | None = None,
+        cmd: int | None = None,
         sessId: str = "1234-5678",
         encoding_type: int | None = None,
     ) -> tuple[str, mqtt.MQTTMessageInfo]:
-        """Publish an MQTT message with provided bytes and device data.
+        """Publish an MQTT message with provided bytes / json and device data.
 
         Returns the published message string and MQTTMessageInfo class with the publish results.
         """
         # convert parameter as required
         if isinstance(hexbytes, str):
             hexbytes = bytes.fromhex(hexbytes.replace(":", ""))
+        elif not isinstance(hexbytes, bytearray | bytes):
+            hexbytes = None
+        if isinstance(jsondata, dict):
+            jsondata = json.dumps(jsondata, separators=(",", ":"))
+        else:
+            jsondata = str(jsondata or "") or None
+        if not ((hexbytes or jsondata) and deviceDict and isinstance(deviceDict, dict)):
+            raise ValueError("Cannot publish message because of invalid data")
+        is_json = isinstance(jsondata, str)
+        if not isinstance(cmd, int):
+            cmd = 9 if is_json else 17
+        # Messages slighly differ for hex command and json command
         message = {
             "head": {
                 "version": "1.0.0.1",
                 "client_id": f"android-{self.mqtt_info.get('app_name')}-{self.mqtt_info.get('user_id')}-{self.mqtt_info.get('certificate_id')}",
-                "sess_id": sessId,  # eg "5681-3252", can this be fix, or can it be obtained from client connection?
+                "sess_id": sessId,  # eg "5681-3252", also seen format "00000000000000000000000000000000" for json command
                 "msg_seq": 1,
                 "seed": secrets.token_hex(16)
                 if isinstance(encoding_type, int)
-                else 1,  # random 16 Bytes seed if any encoding type provided
+                else 1,  # random 16 Bytes seed if any encoding type provided, "" seen for json command
                 "timestamp": int(datetime.now().astimezone().timestamp()),
                 "cmd_status": 2,
-                "cmd": cmd,
-                "sign_code": 1,
+                "cmd": cmd,  # seen 17 for hex command and 9 for json command
+                "sign_code": 0
+                if is_json
+                else 1,  # seen 1 for hex command, 0 for json command
                 "device_pn": (
                     deviceDict.get("device_pn") or deviceDict.get("product_code") or ""
                 ),
@@ -424,9 +437,15 @@ class AnkerSolixMqttSession:
                     # use device owner for member devices if available
                     "account_id": deviceDict.get("owner_user_id")
                     or self.mqtt_info.get("user_id"),
-                    # data field in payload must be b64 encoded
-                    "data": b64encode(hexbytes or b"").decode("utf-8"),
                 }
+                # add hex data field to payload for hex command (must be b64 encoded)
+                | (
+                    {"data": b64encode(hexbytes or b"").decode("utf-8")}
+                    if isinstance(hexbytes, bytearray | bytes)
+                    else {}
+                )
+                # add json trans field to payload for json command (must be b64 encoded)
+                | ({"trans": b64encode(jsondata)} if is_json else {})
                 # add encoding type field to payload if provided
                 | (
                     {"encoding_type": encoding_type}
@@ -647,13 +666,19 @@ class AnkerSolixMqttSession:
     ) -> mqtt.MQTTMessageInfo:
         """Trigger MQTT real time data for Anker Solix device via MQTT message."""
 
+        devicedata = generate_mqtt_command(
+            command=SolixMqttCommands.realtime_trigger,
+            parameters={"timeout": timeout},
+            model=deviceDict.get("device_pn"),
+        )
         resp = self.publish(
             deviceDict=deviceDict,
-            hexbytes=self.get_command_data(
-                command=SolixMqttCommands.realtime_trigger,
-                parameters={"timeout": timeout},
-                model=deviceDict.get("device_pn"),
-            ),
+            hexbytes=devicedata.hex()
+            if isinstance(devicedata, DeviceHexData)
+            else None,
+            jsondata=devicedata.data
+            if isinstance(devicedata, DeviceJsonData)
+            else None,
         )[1]
         with contextlib.suppress(ValueError, RuntimeError):
             resp.wait_for_publish(timeout=wait_for_publish)
@@ -666,12 +691,18 @@ class AnkerSolixMqttSession:
     ) -> mqtt.MQTTMessageInfo:
         """Request status from Anker Solix device via MQTT message."""
 
+        devicedata = generate_mqtt_command(
+            command=SolixMqttCommands.status_request,
+            model=deviceDict.get("device_pn"),
+        )
         resp = self.publish(
             deviceDict=deviceDict,
-            hexbytes=self.get_command_data(
-                command=SolixMqttCommands.status_request,
-                model=deviceDict.get("device_pn"),
-            ),
+            hexbytes=devicedata.hex()
+            if isinstance(devicedata, DeviceHexData)
+            else None,
+            jsondata=devicedata.data
+            if isinstance(devicedata, DeviceJsonData)
+            else None,
         )[1]
         with contextlib.suppress(ValueError, RuntimeError):
             resp.wait_for_publish(timeout=wait_for_publish)
@@ -777,16 +808,22 @@ class AnkerSolixMqttSession:
                             )
                             - request_devices
                         ):
+                            devicedata = generate_mqtt_command(
+                                command=SolixMqttCommands.realtime_trigger,
+                                parameters={"timeout": timeout},
+                                model=pn,
+                            )
                             message, response = self.publish(
                                 deviceDict={
                                     "device_sn": sn,
                                     "device_pn": pn,
                                 },
-                                hexbytes=self.get_command_data(
-                                    command=SolixMqttCommands.realtime_trigger,
-                                    parameters={"timeout": timeout},
-                                    model=pn,
-                                ),
+                                hexbytes=devicedata.hex()
+                                if isinstance(devicedata, DeviceHexData)
+                                else None,
+                                jsondata=devicedata.data
+                                if isinstance(devicedata, DeviceJsonData)
+                                else None,
                             )
                             self._logger.debug(
                                 "Api %s MQTT session published message: %s\n%s",
@@ -796,14 +833,20 @@ class AnkerSolixMqttSession:
                             )
                         if sn in trigger_devices & request_devices:
                             # Use permanent status request for devices that do not support real time triggers
+                            devicedata = generate_mqtt_command(
+                                command=SolixMqttCommands.status_request, model=pn
+                            )
                             message, response = self.publish(
                                 deviceDict={
                                     "device_sn": sn,
                                     "device_pn": pn,
                                 },
-                                hexbytes=self.get_command_data(
-                                    command=SolixMqttCommands.status_request, model=pn
-                                ),
+                                hexbytes=devicedata.hex()
+                                if isinstance(devicedata, DeviceHexData)
+                                else None,
+                                jsondata=devicedata.data
+                                if isinstance(devicedata, DeviceJsonData)
+                                else None,
                             )
                             self._logger.info(
                                 "Api %s MQTT session published message: %s\n%s",
@@ -1084,7 +1127,7 @@ def generate_mqtt_command(
     parameters: dict | None = None,
     model: str | None = None,
     dynamic_descriptions: dict | None = None,
-) -> DeviceHexData | None:
+) -> DeviceHexData | DeviceJsonData | None:
     r"""Compose the hex data for MQTT publish payload to Anker Solix devices.
 
     Hex command example for update trigger:
@@ -1131,8 +1174,40 @@ def generate_mqtt_command(
         # generic build of command based on MQTT Map description if available
         # extract nested command descriptions
         fields = fields.get(str(command), fields)
-        # consider only byte field descriptions
-        if bytefields := {k: desc for k, desc in fields.items() if len(k) <= 2}:
+        # get a copy of the json command for modification
+        if jsonfields := copy.deepcopy(fields.get(JSON, {})):
+            hexdata = DeviceJsonData(model=model, data=jsonfields, fieldname="trans")
+            cmd_parms = fields.get(COMMAND_PARAMETERS, {})
+            # convert classical realtime trigger parameter if required for device type
+            if (
+                command == SolixMqttCommands.realtime_trigger
+                and "set_trigger_count" not in parameters
+                and (
+                    timeout := parameters.get("timeout")
+                    or parameters.get("trigger_timeout_sec")
+                )
+            ):
+                # calculate an optional trigger count if supported by command to match timeout
+                interval = (
+                    parameters.get("set_trigger_interval")
+                    or SolixDefaults.TRIGGER_INTERVAL_DEF
+                )
+                if count := (
+                    (int(timeout) / int(interval))
+                    if str(timeout).replace(".", "").isdigit()
+                    and str(interval).replace(".", "").isdigit()
+                    and int(interval) > 0
+                    else 0
+                ):
+                    # add count so it can be used if required, round up to cover full timeout range
+                    parameters["set_trigger_count"] = int(count) + bool(count % 1)
+            # cycle through all field descriptions and update field by parameter, state or defaults
+            for parm, desc in cmd_parms.items():
+                hexdata.update(
+                    path=parm, value=parameters.get(desc.get(NAME) or parm), desc=desc
+                )
+        # consider only byte field descriptions for hex commands
+        elif bytefields := {k: desc for k, desc in fields.items() if len(k) <= 2}:
             hexdata = DeviceHexData(
                 model=model, msg_header=DeviceHexDataHeader(cmd_msg=msgtype)
             )

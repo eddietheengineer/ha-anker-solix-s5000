@@ -18,6 +18,7 @@ from .helpers import (
 EMBEDDED: Final[str] = (
     "embedded"  # name of the json field that contains the embedded message hex data
 )
+JSON: Final[str] = "json"  # name of the field that describes the json command structure
 NAME: Final[str] = "name"  # name of the data field, also used for message descriptions
 TYPE: Final[str] = (
     "type"  # type the data field relevant for de/encoding, must be a byte as defined in DeviceHexDataTypes
@@ -28,6 +29,15 @@ FACTOR: Final[str] = (
 )
 SIGNED: Final[str] = (
     "signed"  # Boolean flag to indicate the value decoder to use given value decoding signing (required if different than default field type signing)
+)
+HEX: Final[str] = (
+    "hex"  # Boolean flag to indicate the value decoder to use given hex bytes as hex string
+)
+NOTYPE: Final[str] = (
+    "notype"  # Boolean flag to indicate the field does not use a value byte
+)
+REVERSED: Final[str] = (
+    "reversed"  # Boolean flag to indicate the value or string is in reversed order
 )
 BYTES: Final[str] = (
     "bytes"  # Key word to start nested data field break down description map for individual bytes or byte ranges
@@ -55,6 +65,9 @@ COMMAND_NAME: Final[str] = (
 )
 COMMAND_LIST: Final[str] = (
     "command_list"  # specifies the nested commands to describe multiple commands per message type
+)
+COMMAND_PARAMETERS: Final[str] = (
+    "command_parameters"  # parameters of a json command structure
 )
 COMMAND_ENCODING: Final[str] = "command_encoding"  # encoding_type for command message
 STATE_NAME: Final[str] = (
@@ -111,6 +124,8 @@ class SolixMqttCommands:
     ac_output_timeout_seconds: str = "ac_output_timeout_seconds"
     ac_output_timeout_minutes: str = "ac_output_timeout_minutes"
     ac_output_timer: str = "ac_output_timer"
+    ac_adapter_profile: str = "ac_adapter_profile"
+    ac_adapter_switch: str = "ac_adapter_switch"
     dc_output_switch: str = "dc_output_switch"
     dc_12v_output_mode_select: str = "dc_12v_output_mode_select"
     dc_output_timeout_seconds: str = "dc_output_timeout_seconds"
@@ -178,6 +193,7 @@ class SolixMqttCommands:
     sb_usage_mode: str = "sb_usage_mode"  # Not supported, uses various field patterns per mode with same command message
     sb_3rd_party_pv_switch: str = "sb_3rd_party_pv_switch"  # Driven through cloud
     sb_ev_charger_switch: str = "sb_ev_charger_switch"  # Driven through cloud
+    sb_offgrid_sensitivity: str = "sb_offgrid_sensitivity"
     plug_schedule: str = "plug_schedule"
     plug_delayed_toggle: str = "plug_delayed_toggle"
     device_switch: str = "device_switch"
@@ -230,6 +246,12 @@ class SolixMqttCommands:
     backup_charge_timestamps: str = "backup_charge_timestamps"
     hb_power_limits: str = "hb_power_limits"
     ac_socket_always_on_switch: str = "ac_socket_always_on_switch"
+    zone_1_switch: str = "zone_1_switch"
+    zone_2_switch: str = "zone_2_switch"
+    zone_1_temperature: str = "zone_1_temperature"
+    zone_2_temperature: str = "zone_2_temperature"
+    cooling_mode: str = "cooling_mode"
+    voltage_protection_mode: str = "voltage_protection_mode"
     tbd_switch: str = "tbd_switch"
 
     def asdict(self) -> dict:
@@ -666,6 +688,59 @@ CMD_OUTAGE_ALERT_SWITCH_V2 = CMD_COMMON_V2 | {
     },
 }
 
+CMD_AC_ADAPTER_PROFILE = CMD_COMMON | {
+    # Command: PPS AC adapter profile (240V bypass cable A17D0 for F3800)
+    # All four fields are always sent together by the app upon any change
+    # Device input ceilings in app: 3000 W (120V), 6000 W (240V).
+    COMMAND_NAME: SolixMqttCommands.ac_adapter_profile,
+    "a2": {
+        NAME: "set_ac_adapter_120v_input_limit",
+        TYPE: DeviceHexDataTypes.sile.value,
+        STATE_NAME: "ac_adapter_120v_input_limit",
+        VALUE_STATE: "ac_adapter_120v_input_limit",
+        VALUE_MIN: 0,
+        VALUE_MAX: 3000,
+        VALUE_STEP: 100,
+    },
+    "a3": {
+        NAME: "set_ac_adapter_120v_charge_limit",
+        TYPE: DeviceHexDataTypes.sile.value,
+        STATE_NAME: "ac_adapter_120v_charge_limit",
+        VALUE_STATE: "ac_adapter_120v_charge_limit",
+        VALUE_MIN: 0,
+        VALUE_MAX: 3000,
+        VALUE_STEP: 100,
+    },
+    "a4": {
+        NAME: "set_ac_adapter_240v_input_limit",
+        TYPE: DeviceHexDataTypes.sile.value,
+        STATE_NAME: "ac_adapter_240v_input_limit",
+        VALUE_STATE: "ac_adapter_240v_input_limit",
+        VALUE_MIN: 0,
+        VALUE_MAX: 6000,
+        VALUE_STEP: 100,
+    },
+    "a5": {
+        NAME: "set_ac_adapter_240v_charge_limit",
+        TYPE: DeviceHexDataTypes.sile.value,
+        STATE_NAME: "ac_adapter_240v_charge_limit",
+        VALUE_STATE: "ac_adapter_240v_charge_limit",
+        VALUE_MIN: 0,
+        VALUE_MAX: 6000,
+        VALUE_STEP: 100,
+    },
+}
+
+CMD_AC_ADAPTER_SWITCH = CMD_COMMON | {
+    # Command: PPS AC adapter switch setting (240V bypass cable A17D0 for F3800)
+    COMMAND_NAME: SolixMqttCommands.ac_adapter_switch,
+    "a2": CMD_SWITCH["a2"]
+    | {
+        NAME: "set_ac_adapter_switch",  # Disable (0) | Enable (1)
+        STATE_NAME: "ac_adapter_switch",
+    },
+}
+
 # Prime Charger port ids
 CHARGER_PORT_IDS = {
     "usbc_1": 0,
@@ -958,6 +1033,18 @@ CMD_SB_EV_CHARGER_SWITCH = CMD_COMMON | {
     | {
         NAME: "set_ev_charger_switch",  # Off (0), On (1)
         STATE_NAME: "ev_charger_switch",
+    },
+}
+
+CMD_SB_OFFGRID_SENSITIVITY = CMD_COMMON | {
+    # Command: Switch the offgrid sensitivity
+    COMMAND_NAME: SolixMqttCommands.sb_offgrid_sensitivity,
+    "a2": {
+        NAME: "set_offgrid_sensitivity_mode",  # high (0), low (1)
+        TYPE: DeviceHexDataTypes.ui.value,
+        STATE_NAME: "offgrid_sensitivity_mode",
+        VALUE_OPTIONS: {"high": 0, "low": 1},
+        VALUE_STATE: "offgrid_sensitivity_mode",
     },
 }
 
@@ -1750,6 +1837,36 @@ CMD_CAR_BATTERY_TYPE = CMD_COMMON_V2 | {
     },
 }
 
+CMD_COOLING_MODE = CMD_COMMON | {
+    # Command: Cooling mode, field a2
+    COMMAND_NAME: SolixMqttCommands.cooling_mode,
+    "a2": {
+        NAME: "set_cooling_mode",  # Eco (0), Smart (1), Max (2)
+        TYPE: DeviceHexDataTypes.ui.value,
+        STATE_NAME: "cooling_mode",
+        VALUE_OPTIONS: {
+            "eco": 0,
+            "smart": 1,
+            "max": 2,
+        },
+    },
+}
+
+CMD_VOLTAGE_PROTECTION = CMD_COMMON | {
+    # Command: Voltage protection mode
+    COMMAND_NAME: SolixMqttCommands.voltage_protection_mode,
+    "a2": {
+        NAME: "set_voltage_protection_mode",  # low (0), medium (1), high (2)
+        TYPE: DeviceHexDataTypes.ui.value,
+        STATE_NAME: "voltage_protection_mode",
+        VALUE_OPTIONS: {
+            "mow": 0,
+            "medium": 1,
+            "high": 2,
+        },
+    },
+}
+
 CMD_DISPLAY_BRIGHTNESS = CMD_COMMON | {
     # Command: Set display brightness 20-100 %, step 5 %
     COMMAND_NAME: SolixMqttCommands.display_brightness,
@@ -1762,6 +1879,26 @@ CMD_DISPLAY_BRIGHTNESS = CMD_COMMON | {
         VALUE_STEP: 5,
     },
 }
+
+CMD_TARGET_TEMPERATURE = (
+    CMD_COMMON
+    | {
+        # Command: Set target temperature in the actual temp unit value!
+        COMMAND_NAME: SolixMqttCommands.zone_1_temperature,
+        "a3": {
+            NAME: "set_zone_1_target_temperature",  # value in actual temp unit!
+            STATE_NAME: "zone_1_target_temperature",
+            TYPE: DeviceHexDataTypes.ui.value,
+            SIGNED: True,
+            VALUE_MIN: -20,  # -20 °C or -4 °F
+            VALUE_MIN_STATE: "target_temperature_min",  # virtual state to convert limit into unit value
+            VALUE_MAX: 20,  # 20 °C or 68 °F
+            VALUE_MAX_STATE: "target_temperature_max",  # virtual state to convert limit into unit value
+            VALUE_STEP: 1,
+        },
+    }
+)
+
 
 CMD_CHARGER_USAGE_MODE = CMD_COMMON | {
     # Command: Set charger mode: 1 (AI Power mode), 2 (Connection Prio), 3 (Dual Laptop mode), 4 (Low power mode), 5 (Custom)
@@ -1980,7 +2117,7 @@ CMD_DISPLAY_THEME = CMD_COMMON | {
                     MASK: 0x07,
                     MASK_STATE: "clock_settings",
                     STATE_NAME: "theme_type",
-                    VALUE_DEFAULT: 3, # stock web theme type
+                    VALUE_DEFAULT: 3,  # stock web theme type
                 },
             ]
         },
@@ -2017,7 +2154,7 @@ CMD_DISPLAY_THEME = CMD_COMMON | {
             "00": {
                 NAME: "set_theme_url",
                 TYPE: DeviceHexDataTypes.str.value,
-                LENGTH: 0, # variable length, not included in field
+                LENGTH: 0,  # variable length, not included in field
                 STATE_NAME: "theme_url",
                 VALUE_STATE: "theme_url",
             }
@@ -2635,7 +2772,7 @@ CMD_PPS_USAGE_MODE_V2 = CMD_COMMON_V2 | {
 }
 
 CMD_TOU_PLAN_V2 = CMD_PPS_USAGE_MODE_V2 | {
-    # TOU plan for AS220, A1783, A1785, typically sent via cloud
+    # TOU plan for AS220, A1763, A1765, A1783, A1785, typically sent via cloud
     "a2": CMD_PPS_USAGE_MODE_V2["a2"]
     | {
         VALUE_DEFAULT: 1,  # 0=Standard, 1=Time-of-Use
@@ -2811,5 +2948,44 @@ CMD_HB_POWER_LIMITS = CMD_COMMON | {
         VALUE_MAX: 7600,
         VALUE_STEP: 1,
         VALUE_STATE: "home_load_preset",
+    },
+}
+
+JSONCMD_REALTIME_TRIGGER = {
+    COMMAND_NAME: SolixMqttCommands.realtime_trigger,
+    JSON: {
+        "sn": "0000000000000000",
+        "subSn": "0000000000000000",
+        "messageId": "00000000000000000000000000000000",
+        "subDeviceType": "ems",
+        "cmdId": 4,
+        "config": {"count": 60, "interval": 5},
+        "startTime": 0,
+        "duration": 0,
+        "primary": 0,
+        "type": 0,
+    },
+    COMMAND_PARAMETERS: {
+        # describe the json path for each configurable key with value properties and optional value names
+        "sn": {
+            NAME: "device_sn",  # Controller SN
+            VALUE_STATE: "device_sn",
+        },
+        "subSn": {
+            NAME: "sub_device_sn",  # Controller sub device SN for command
+            VALUE_STATE: "device_sn",  # default to controller
+        },
+        "config.count": {
+            NAME: "set_trigger_count",  # how often to trigger
+            VALUE_MIN: 1,
+            VALUE_MAX: 240,
+            VALUE_DEFAULT: 60,
+        },
+        "config.interval": {
+            NAME: "set_trigger_interval",  # trigger interval seconds
+            VALUE_MIN: 1,
+            VALUE_MAX: 30,
+            VALUE_DEFAULT: 5,
+        },
     },
 }

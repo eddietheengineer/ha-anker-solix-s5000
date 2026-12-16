@@ -120,6 +120,7 @@ API_ENDPOINTS: Final[dict] = {
     "get_device_parm": "power_service/v1/site/get_site_device_param",  # Get settings of a device for the provided site id and param type (e.g. Schedules), types [1 2 3 4 5 6 7 12 13 16 18 19 20 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37]
     "set_device_parm": "power_service/v1/site/set_site_device_param",  # Apply provided settings to a device for the provided site id and param type (e.g. Schedules),
     "energy_analysis": "power_service/v1/site/energy_analysis",  # Fetch energy data for given time frames
+    "v2_energy_analysis": "power_service/v2/site/platform_energy_analysis",  # Fetch energy data for V2 systems, device_types ["all_input", "pv_input","third_party_pv_input", "diesel_input", "third_party_diesel_input", "solarbank", "home_usage", "other_load", "grid"]
     "home_load_chart": "power_service/v1/site/get_home_load_chart",  # Fetch data as displayed in home load chart for schedule adjustments for given site_id and optional device SN (empty if solarbank not connected)
     "wifi_list": "power_service/v1/site/get_wifi_info_list",  # List of available networks for provided site id
     "get_site_price": "power_service/v1/site/get_site_price",  # List defined power price and CO2 for given site, works only for site owner account
@@ -174,9 +175,6 @@ API_ENDPOINTS: Final[dict] = {
     "get_tamper_records": "power_service/v1/device/get_tamper_records",  # needs owner, not sure what it does, {"device_sn": deviceSn, "page_num": 1, "page_size": 10}
     # Power endpoints */v2/device/*
     "get_device_energy": "power_service/v2/device/energy_analysis",  # works on newer PPS {"device_sn": deviceSn,"type": "week","start_time": "2026-09-21","end_time": "2026-09-27"}
-    # Power endpoints */v2/ems/*
-    "get_ems_mode": "power_service/v2/ems/get_ems_mode",  # Get EMS mode configuration for standalone PPS device
-    "set_ems_mode": "power_service/v2/ems/set_ems_mode",  # Set EMS mode configuration for standalone PPS device
     # DEPRECATED: Power endpoints */v1/dynamic_price/*
     "get_dynamic_price_sites": "power_service/v1/dynamic_price/check_available",  # Get available site id_s for dynamic prices of account, works as member but list empty
     "get_dynamic_price_providers": "power_service/v1/dynamic_price/support_option",  # Get available provider list for device_pn and login country, works as member, {"device_pn": "A5102"}
@@ -190,6 +188,9 @@ API_ENDPOINTS: Final[dict] = {
     # Power endpoints */v1/ai_ems/*
     "get_ai_ems_status": "power_service/v1/ai_ems/get_status",  # Get status of AI learning mode and remaining seconds, works as member, {"site_id": siteId}))
     "get_ai_ems_profit": "power_service/v1/ai_ems/profit",  # Type is unclear, may work as member,  {"site_id": siteId, "start_time": "00:00", "end_time": "24:00", "type": "grid"}))
+    # Power endpoints */v2/ems/*
+    "get_ems_mode": "power_service/v2/ems/get_ems_mode",  # Get EMS mode configuration {"identifier_id": deviceSn, "scenario_type": 1}
+    "set_ems_mode": "power_service/v2/ems/set_ems_mode",  # Set EMS mode configuration {"identifier_id": "SN", "scenario_type": 1, "mode_type": 5,"sub_mode": {"battery_reserve": 0},"use_time": [{"start_time": "00:00", "end_time": "09:00", "type": 1}]}
     # Power endpoints for extender systems with generator
     "get_extender_system_pn_ota": "power_service/v1/app/get_extender_system_pn_ota",  # works for member, get PNs and required? firmware in relation to generator A7320?
     "get_extender_system_list": "power_service/v1/app/get_extender_system_list",  # works for member but empty, may list only systems with generator?
@@ -369,7 +370,7 @@ API_HES_SVC_ENDPOINTS: Final[dict] = {
     'power_service/v1/app/set_oil_consumption_reminder_plan'
     'power_service/v1/app/set_maintain_parts_ignore_reminders'
 
-related to power V2: 14 + 2 used => 16 total
+related to power V2: 14 + 5 used => 19 total
     'power_service/v2/app/get_custom_branch_icon' # get list of branch icons and url
     'power_service/v2/app/get_hardware_relation'# shows empty list, {"sn_list": [deviceSn]}
     'power_service/v2/platform_get_pn_region_code'# {"product_code": "AE103"})) SB4 => {"product_code": "AE103","region_codes": [{"country_code": "DE","states": [{"state_code": "DE","grid_code": 3,"grid_code_name": "VDE-AR-N 4105"}]},...]}
@@ -584,11 +585,18 @@ API_FILEPREFIXES: Final[dict] = {
     "energy_pps": "energy_pps",
     "energy_ev_charger": "energy_ev_charger",
     "energy_device": "energy_device",
+    "v2_energy_solarbank": "v2_energy_solarbank",
+    "v2_energy_home_usage": "v2_energy_home_usage",
+    "v2_energy_grid": "v2_energy_grid",
+    "v2_energy_other_load": "v2_energy_other_load",
+    "v2_energy_all_input": "v2_energy_all_input",
+    "v2_energy_pv_input": "v2_energy_pv_input",
+    "v2_energy_third_party_pv_input": "v2_energy_third_party_pv_input",
+    "v2_energy_diesel_input": "v2_energy_diesel_input",
+    "v2_energy_third_party_diesel_input": "v2_energy_third_party_diesel_input",
     "solar_info": "solar_info",
     "compatible_process": "compatible_process",
     "get_cutoff": "power_cutoff",
-    "get_ems_mode": "ems_mode",
-    "set_ems_mode": "ems_mode",
     "get_device_fittings": "device_fittings",
     "get_device_load": "device_load",
     "get_ota_batch": "ota_batch",
@@ -606,6 +614,7 @@ API_FILEPREFIXES: Final[dict] = {
     "get_dynamic_price_providers": "dynamic_price_providers",
     "get_dynamic_price_details": "dynamic_price_details",
     "get_device_income": "device_income",
+    "get_ems_mode": "ems_mode",
     "get_ai_ems_status": "ai_ems_status",
     "get_ai_ems_profit": "ai_ems_profit",
     "get_tamper_records": "tamper_records",
@@ -1203,7 +1212,7 @@ class SolixDayTypes(StrEnum):
 class SolarbankUsageMode(IntEnum):
     """Int Enumeration for Anker Solix Solarbank 2/3 Power Usage modes."""
 
-    unknown = 0  # AC output based on measured smart meter power
+    unknown = 0
     smartmeter = 1  # AC output based on measured smart meter power
     smartplugs = 2  # AC output based on measured smart plug power
     manual = 3  # manual time plan for home load output
@@ -1212,6 +1221,17 @@ class SolarbankUsageMode(IntEnum):
     # smart_learning = 6  # TODO(SB3): To be confirmed
     smart = 7  # Smart mode for AI based charging and discharging
     time_slot = 8  # Time slot mode for dynamic tariffs
+
+class SolixEmsUsageMode(IntEnum):
+    """Int Enumeration for Anker Solix EMS usage modes."""
+
+    unknown = 0
+    self_consumption = 1  # AC output based on measured smart meter power
+    smart_plugs = 2  # AC output based on measured smart plug power
+    custom = 3  # custom time plan for home load output
+    backup = 4  # This is used to reflect active backup mode in scene_info, but this mode cannot be set directly in schedule and mode is just temporary
+    time_of_use = 5  # TOU plan for seasons, tariffs slots and tariff pricing, includes backup reserve SOC for TOU
+    standard_ups = 12  # PPS Standard mode (UPS), no plan in use
 
 
 @dataclass(frozen=True)
@@ -1263,6 +1283,7 @@ class ApiCategories:
     powerpanel_avg_power: str = "powerpanel_avg_power"
     hes_energy: str = "hes_energy"
     hes_avg_power: str = "hes_avg_power"
+    home_backup_energy: str = "home_backup_energy"
     mqtt_devices: str = "mqtt_devices"
 
 
@@ -1320,12 +1341,12 @@ class SolixDeviceCapacity:
     A1762: int = 1056  # SOLIX Portable Power Station 1000
     A1763: int = 1024  # SOLIX C1000 Gen 2 Portable Power Station
     A1765: int = 1024  # SOLIX C1000X Gen 2 Portable Power Station
-    A17A0: int = 299  # SOLIX EverFrost Powered Cooler 30, Only BT
-    A17A1: int = 299  # SOLIX EverFrost Powered Cooler 40, Only BT
-    A17A2: int = 299  # SOLIX EverFrost Powered Cooler 50, Only BT
-    A17A3: int = 288  # SOLIX EverFrost 2 Powered Cooler 23L
-    A17A4: int = 288  # SOLIX EverFrost 2 Powered Cooler 40L
-    A17A5: int = 288  # SOLIX EverFrost 2 Powered Cooler 58L
+    # A17A0: int = 299  # SOLIX EverFrost Powered Cooler 30, Only BT
+    # A17A1: int = 299  # SOLIX EverFrost Powered Cooler 40, Only BT
+    # A17A2: int = 299  # SOLIX EverFrost Powered Cooler 50, Only BT
+    # A17A3: int = 288  # SOLIX EverFrost 2 Powered Cooler 23L
+    # A17A4: int = 288  # SOLIX EverFrost 2 Powered Cooler 40L
+    # A17A5: int = 288  # SOLIX EverFrost 2 Powered Cooler 58L
     AS100: int = 1024  # SOLIX C1000 Gen 2 LE Portable Power Station
     AS220: int = 2010  # SOLIX S2000 Portable Power Station
     AS510: int = 5000  # SOLIX S5000 Portable Power Station with Smart Meter and power system support
@@ -1379,7 +1400,7 @@ class SolixSiteType:
         SolixDeviceType.HOME_BACKUP.value
     )  # Main E10 A17E1 & A17X7US Smart Meter for US market
     t_16 = (
-        SolixDeviceType.POWERBANK.value
+        SolixDeviceType.CHARGER.value
     )  # Main A1903 Charging base for power banks & 4 each A110A, A110B, A110G, A1341
     t_17 = (
         SolixDeviceType.HOME_BACKUP.value
@@ -1389,7 +1410,7 @@ class SolixSiteType:
     t_20 = SolixDeviceType.SOLARBANK.value  # Main AE103 Solarbank 4 Pro with A17X7, AE1X0, AE1R0, SHEM3, SHEMP3, ECOIR, A17X8, SHPPS
     t_21 = SolixDeviceType.SOLARBANK.value  # Main AE111 Solarbank Max with AE120, A17X7, AE1X0, AE1R0, SHEM3, SHEMP3, ECOIR, A17X8, SHPPS
     t_22 = (
-        SolixDeviceType.SOLARBANK_PPS.value
+        SolixDeviceType.PPS.value
     )  # AS510 S5000 Portable Power Station with A17X7US
     t_25 = (
         SolixDeviceType.HES.value
@@ -1477,13 +1498,13 @@ class SolixDeviceCategory:
     )  # SOLIX C2000X Gen 2 PPS with Smart Meter support
     A1790: str = SolixDeviceType.PPS.value  # SOLIX F3800 PPS
     A1790P: str = SolixDeviceType.PPS.value  # SOLIX F3800 Plus PPS
+    AS510: str = (
+        SolixDeviceType.PPS.value
+    )  # SOLIX S5000 PPS with SM support (US Market)
     # Solarbank PPS devices
     A1782: str = (
         SolixDeviceType.SOLARBANK_PPS.value
     )  # SOLIX F3000 PPS with SM support (US Market)
-    AS510: str = (
-        SolixDeviceType.SOLARBANK_PPS.value
-    )  # SOLIX S5000 PPS with SM support (US Market)
     # Power Panels (Home_backup)
     A17B1: str = (
         SolixDeviceType.POWERPANEL.value
@@ -1555,7 +1576,7 @@ class SolarbankDeviceMetrics:
         "charge_upper_limit",
         "discharge_lower_limit",
     }
-    # SOLIX Solarbank 2 E1600 AC, witho 2 MPPT channel and AC socket
+    # SOLIX Solarbank 2 E1600 AC, without 2 MPPT channel and AC socket
     A17C2: ClassVar[set[str]] = {
         "sub_package_num",
         "solar_power_1",
@@ -1626,6 +1647,7 @@ class SolarbankDeviceMetrics:
         "discharge_lower_limit",
         "backup_reserve",
         "backup_reserve_switch",
+        "bat_temperature",
     }
     # SOLIX Solarbank Max AC
     A17E2: ClassVar[set[str]] = {
@@ -1643,6 +1665,7 @@ class SolarbankDeviceMetrics:
         "discharge_lower_limit",
         "backup_reserve",
         "backup_reserve_switch",
+        "bat_temperature",
     }
     # SOLIX Solarbank Max, with 3 high voltage MPPT channel and AC socket
     AE111: ClassVar[set[str]] = {
@@ -1663,6 +1686,7 @@ class SolarbankDeviceMetrics:
         "discharge_lower_limit",
         "backup_reserve",
         "backup_reserve_switch",
+        "bat_temperature",
     }
     # SOLIX Solarbank PPS F3000, with 2 MPPT channels
     A1782: ClassVar[set[str]] = {
@@ -1675,8 +1699,31 @@ class SolarbankDeviceMetrics:
         "pv_power_limit",
         "ac_input_limit",
     }
+    # SOLIX E10 Home Backup Controller, with 2 MPPT channel
+    A17E1: ClassVar[set[str]] = {
+        "sub_package_num",
+        "solar_power_1",
+        "solar_power_2",
+        "ac_power",
+        "to_home_load",
+        "pei_heating_power",
+        "grid_to_battery_power",
+        "other_input_power",  # This is AC input for charging typically
+        "charge_upper_limit",
+        "discharge_lower_limit",
+        "backup_reserve",
+        "backup_reserve_switch",
+        "bat_temperature",
+    }
     # SOLIX Solarbank Power Dock centralized controls
     AE100: ClassVar[set[str]] = {
+        "charge_upper_limit",
+        "discharge_lower_limit",
+        "backup_reserve",
+        "backup_reserve_switch",
+    }
+    # SOLIX Home Backup power dock centralized controls
+    AX170: ClassVar[set[str]] = {
         "charge_upper_limit",
         "discharge_lower_limit",
         "backup_reserve",
@@ -1735,10 +1782,11 @@ class SolixDefaults:
     REQUEST_TIMEOUT_DEF: int = 10
     # Request limit per endpoint per minute
     ENDPOINT_LIMIT_DEF: int = 10
-    # Seconds timeout for MQTT realtime trigger
+    # Seconds timeout for MQTT realtime trigger and interval
     TRIGGER_TIMEOUT_MIN: int = 30
     TRIGGER_TIMEOUT_MAX: int = 600
     TRIGGER_TIMEOUT_DEF: int = 300
+    TRIGGER_INTERVAL_DEF: int = 5
     # Inverter limit
     MICRO_INVERTER_LIMIT_MIN: int = 0
     MICRO_INVERTER_LIMIT_MAX: int = 800
@@ -1776,12 +1824,16 @@ class SolixDefaults:
     PPS_BACKUP_SOC_DEF: int = 6
     # SOLIX Devices supporting device energy queries
     DEVICE_ENERGY: ClassVar[set[str]] = {
-        "A1763",  # C1000 Gen 2
-        "A1765",  # C1000X Gen 2
-        "AS100",  # C1000X Gen 2 LE
-        "A1783",  # C2000 Gen 2
-        "A1785",  # C2000X Gen 2
+        # "A1763",  # C1000 Gen 2 # https://github.com/thomluther/ha-anker-solix/issues/690
+        # "A1765",  # C1000X Gen 2 # https://github.com/thomluther/ha-anker-solix/issues/690
+        # "AS100",  # C1000X Gen 2 LE # https://github.com/thomluther/ha-anker-solix/issues/690
+        # "A1783",  # C2000 Gen 2 # https://github.com/thomluther/ha-anker-solix/issues/690
+        # "A1785",  # C2000X Gen 2 # https://github.com/thomluther/ha-anker-solix/issues/690
         "AS220",  # S2000
+        "AS510",  # S5000
+    }
+    DEVICE_EMS: ClassVar[set[str]] = {
+        "AS510",  # S5000
     }
 
 
@@ -1906,6 +1958,17 @@ class SolixBatteryStatus(StrEnum):
     charging = "1"
     discharging = "2"
     sleep = "3"
+    missing = "4"
+    unknown = "unknown"
+
+
+class SolixPpsAcAdapterStatus(StrEnum):
+    """Str Enumeration for Anker Solix PPS AC Adapter status."""
+
+    unplugged = "0"
+    no_voltage = "1"
+    enabled = "2"
+    disabled = "3"
     unknown = "unknown"
 
 
@@ -2081,6 +2144,7 @@ class SolixPpsOutputModeV2(StrEnum):
     unknown = "unknown"
     A1763 = "A1763"
     A1765 = "A1765"
+    AS100 = "AS100"
     A1782 = "A1782"
     A1783 = "A1783"
     A1785 = "A1785"
@@ -2336,6 +2400,30 @@ class SolixCircuitPriority(StrEnum):
     fix = "0"
     must_have = "1"
     nice_to_have = "2"
+    not_required = "3"
+    unknown = "unknown"
+
+class SolixDoorStatus(StrEnum):
+    """Str Enumeration for Solix Door status."""
+
+    closed = "0"
+    open = "1"
+    unknown = "unknown"
+
+class SolixCoolingMode(StrEnum):
+    """Str Enumeration for Solix Cooling Mode."""
+
+    eco = "0"
+    smart = "1"
+    max = "2"
+    unknown = "unknown"
+
+class SolixVoltageProtectionMode(StrEnum):
+    """Str Enumeration for Solix Voltage Protection Mode."""
+
+    low = "0"
+    medium = "1"
+    high = "2"
     unknown = "unknown"
 
 

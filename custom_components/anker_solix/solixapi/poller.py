@@ -19,6 +19,7 @@ from .apitypes import (
     SolixPriceProvider,
     SolixSiteType,
 )
+from .errors import AnkerSolixError
 from .hesapi import AnkerSolixHesApi
 from .powerpanel import AnkerSolixPowerpanelApi
 
@@ -111,10 +112,9 @@ async def poll_sites(  # noqa: C901
             mysite: dict = api.sites.get(myid, {})
             siteInfo: dict = mysite.get("site_info", {})
             siteInfo.update(site)
+            power_site_type = int(siteInfo.get("power_site_type", -1))
             mysite.update({"type": SolixDeviceType.SYSTEM.value, "site_info": siteInfo})
-            if hasattr(
-                SolixSiteType, item := "t_" + str(siteInfo.get("power_site_type") or "")
-            ):
+            if hasattr(SolixSiteType, item := "t_" + str(power_site_type)):
                 mysite["site_type"] = getattr(SolixSiteType, item)
             admin = (
                 siteInfo.get("ms_type", 0) in [0, 1]
@@ -127,12 +127,12 @@ async def poll_sites(  # noqa: C901
                 await api.get_currency_list(fromFile=fromFile)
             # Get product list once for device names if no admin and save it in account cache
             if "products" not in api.account:
-                if not admin and ({ApiCategories.account_info} - exclude):
-                    api._update_account(
-                        {"products": await api.get_products(fromFile=fromFile)}
-                    )
-                else:
-                    # Used defined codes for required device feature identification
+                if ({ApiCategories.account_info} - exclude) and (
+                    products := await api.get_products(fromFile=fromFile)
+                ):
+                    api._update_account({"products": products})
+                elif admin:
+                    # Used defined codes for required device feature identification if query not allowed or not working
                     api._update_account({"products": PRODUCT_CODES})
             # Add any missing site device to cache
             for dev in [
@@ -186,12 +186,19 @@ async def poll_sites(  # noqa: C901
                     "Getting api %s scene info for site",
                     api.apisession.nickname,
                 )
-                scene = await api.get_scene_info(myid, fromFile=fromFile)
+                scene = None
+                if power_site_type >= 15:
+                    # avoid errors on sites that do not support the new query
+                    with contextlib.suppress(AnkerSolixError):
+                        scene = await api.get_v2_scene_info(myid, fromFile=fromFile)
+                if scene is None:
+                    scene = await api.get_scene_info(myid, fromFile=fromFile)
                 # Check if Solarbank 2 data is valid, default to true if field not found or no Solarbank in system
                 sb_info = scene.get("solarbank_info") or {}
                 data_valid = (
                     bool(sb_info.get("is_display_data", True))
                     or len(sb_info.get("solarbank_list") or []) == 0
+                    or power_site_type >= 15
                 )
                 # Work around: Try few requeries if SB data is invalid in scene info response
                 requeries = 0
@@ -510,6 +517,8 @@ async def poll_sites(  # noqa: C901
                                     "retain_load": total_preset,  # only a flag to indicate the actual schedule preset updates don't need to update site appliance load
                                 }
                             )
+                        elif schedule := (api.devices.get(sn, {})).get("ems_schedule"):
+                            api._update_dev({"device_sn": sn, "ems_schedule": schedule})
                 # finally adjust solarbank totals for cascaded system in site cache since SB1 and SB2 combined systems report totals only for SB2 system from scene info
                 if cascaded_system:
                     # Add info for cascaded solarbanks
@@ -726,13 +735,10 @@ async def poll_sites(  # noqa: C901
                                 "schedule": schedule,
                             }
                         )
+                    elif schedule := (api.devices.get(sn, {})).get("ems_schedule"):
+                        api._update_dev({"device_sn": sn, "ems_schedule": schedule})
                     # Get total stats and update energy offset
-                    if not (
-                        {
-                            SolixDeviceType.SOLARBANK_PPS.value,
-                        }
-                        & exclude
-                    ):
+                    if not ({SolixDeviceType.SOLARBANK_PPS.value} & exclude):
                         # Add energy offset and valid total statistics info to site cache
                         mysite.update(
                             await api.get_energy_offset(siteId=myid, fromFile=fromFile)
@@ -740,6 +746,66 @@ async def poll_sites(  # noqa: C901
 
                     # make sure to write back any changes to the solarbank info in sites dict
                     new_sites[myid] = mysite
+
+                # Extract and merge home backup data if no artefacts (existing device in list)
+                if hb_info := mysite.get("home_backup_system_info") or {}:
+                    for sb in hb_info.get("solarbank_list") or []:
+                        # modify only a copy of the device dict to prevent changing the scene info dict
+                        sb = dict(sb).copy()
+                        # work around for device_name which is actually the device_alias in scene info
+                        if "device_name" in sb:
+                            sb["alias_name"] = sb.pop("device_name")
+                        # Add branch list to power dock device
+                        if sb.get("device_pn") == "AX170":
+                            branch_info = mysite.get("branch_info") or {}
+                            sb["branch_list"] = branch_info.get("branch_list") or []
+                            sb["branch_conf_soc"] = branch_info.get("branch_conf_soc")
+                            sb["other_load_power"] = (
+                                branch_info.get("other_load_power") or ""
+                            ).rstrip(".0")
+                            sb["ats_load_power"] = branch_info.get("ats_load_power")
+                            # save station SN
+                            if not (details := mysite.get("site_details", {})).get(
+                                "station_sn"
+                            ):
+                                details["station_sn"] = sb.get("device_sn", "")
+                                mysite["site_details"] = details
+                        # mark device passive MQTT if not listed in current site devices
+                        elif sb.get("device_pn") not in siteInfo.get(
+                            "current_site_device_models", []
+                        ):
+                            sb["is_passive"] = True
+                        if sn := api._update_dev(
+                            sb,
+                            siteId=myid,
+                            isAdmin=admin,
+                        ):
+                            api._site_devices.add(sn)
+                    # Get total stats and update energy offset
+                    if not ({SolixDeviceType.HOME_BACKUP.value} & exclude):
+                        # Add energy offset and valid total statistics info to site cache
+                        mysite.update(
+                            await api.get_energy_offset(
+                                siteId=myid, siteType=site_type, fromFile=fromFile
+                            )
+                        )
+                    # make sure to write back any changes to the home backup info in sites dict
+                    new_sites[myid] = mysite
+
+                # Extract and merge Generator data if no artefacts (existing device in list)
+                if diesel_info := mysite.get("diesel_info") or {}:
+                    for diesel in diesel_info.get("diesel_list") or []:
+                        # modify only a copy of the device dict to prevent changing the scene info dict
+                        diesel = dict(diesel).copy()
+                        # work around for device_name which is actually the device_alias in scene info
+                        if "device_name" in diesel:
+                            diesel["alias_name"] = diesel.pop("device_name")
+                        if sn := api._update_dev(
+                            diesel,
+                            siteId=myid,
+                            isAdmin=admin,
+                        ):
+                            api._site_devices.add(sn)
 
                 site_details = mysite.get("site_details") or {}
                 if not (cb_info := mysite.get("combiner_box_info") or {}) and (
@@ -754,16 +820,17 @@ async def poll_sites(  # noqa: C901
                     if "device_name" in cb:
                         cb["alias_name"] = cb.pop("device_name")
                     cb.update({"set_load_power": total_preset})
-                    # as time progressed, update actual schedule slot presets from a cached schedule if available
+                    # as time progressed, update actual schedule slot presets from a cached schedules if available
                     if schedule := (api.devices.get(cb.get("device_sn", ""), {})).get(
                         "schedule"
                     ):
-                        cb.update(
-                            {
-                                "schedule": schedule,
-                                "retain_load": total_preset,  # only a flag to indicate the actual schedule preset updates don't need to update site appliance load
-                            }
-                        )
+                        cb["schedule"] = schedule
+                        # add a flag to indicate the actual schedule preset updates don't need to update site appliance load
+                        cb["retain_load"] = total_preset
+                    elif schedule := (api.devices.get(cb.get("device_sn", ""), {})).get(
+                        "ems_schedule"
+                    ):
+                        cb["ems_schedule"] = schedule
                     # add required FW features to station since not listed per combiner box
                     cb["feature_switch"] = (cb.get("feature_switch") or {}) | {
                         k: v
@@ -871,7 +938,14 @@ async def poll_sites(  # noqa: C901
                 await api.get_device_energy_offset(deviceSn=sn, fromFile=fromFile)
             )
         # as time progressed, update actual pps_use_time presets from a cached PPS device if available
-        if device.get("pps_use_time") is not None:
+        if "ems_schedule" in device:
+            api._update_dev(
+                {
+                    "device_sn": sn,
+                    "ems_schedule": device.get("ems_schedule"),
+                }
+            )
+        elif "pps_use_time" in device:
             api._update_dev(
                 {
                     "device_sn": sn,
@@ -974,6 +1048,7 @@ async def poll_site_details(
         if site_type in [
             SolixDeviceType.SOLARBANK.value,
             SolixDeviceType.SOLARBANK_PPS.value,
+            SolixDeviceType.HOME_BACKUP.value,
         ]:
             # First fetch details that only work for site admins
             if site.get("site_admin", False):
@@ -1004,7 +1079,7 @@ async def poll_site_details(
                 )
                 await api.get_co2_ranking(siteId=site_id, fromFile=fromFile)
             # Fetch AI EMS runtime stats for sites supporting it
-            if site.get("power_site_type") in [12, 18]:
+            if site.get("power_site_type") in [12, 18, 19, 20, 21]:
                 api._logger.debug(
                     "Getting api %s AI EMS runtime",
                     api.apisession.nickname,
@@ -1218,6 +1293,7 @@ async def poll_device_details(  # noqa: C901
                     api._update_dev({"device_sn": sn} | dict(wifi_list[wifi_index - 1]))
 
             # Fetch device type specific details, if device type not excluded
+            power_site_type = int(api.sites.get(site_id, {}).get("power_site_type", 0))
             if dev_type in ({SolixDeviceType.SOLARBANK.value} - exclude):
                 # queries for solarbank 1 only
                 if (device.get("generation") or 0) < 2:
@@ -1258,8 +1334,35 @@ async def poll_device_details(  # noqa: C901
                             "Getting api %s fittings for device",
                             api.apisession.nickname,
                         )
-                        await api.get_device_fittings(
-                            siteId=site_id, deviceSn=sn, fromFile=fromFile
+                        await api.get_device_fittings(deviceSn=sn, fromFile=fromFile)
+                elif power_site_type >= 15:
+                    # newer site types need different details queries
+                    if (
+                        f"{site_id}_{SolixParmType.SOLARBANK_SOC.value}"
+                        not in queried_sites_parm
+                    ):
+                        # add queried site ID and parm to skip same queries for other parallel devices in site
+                        queried_sites_parm.add(
+                            f"{site_id}_{SolixParmType.SOLARBANK_SOC.value}"
+                        )
+                        api._logger.debug(
+                            "Getting api %s soc details for device",
+                            api.apisession.nickname,
+                        )
+                        await api.get_device_parm(
+                            siteId=site_id,
+                            paramType=SolixParmType.SOLARBANK_SOC.value,
+                            deviceSn=sn,
+                            fromFile=fromFile,
+                        )
+                        # Fetch ems schedule once and add to each relevant device in site
+                        api._logger.debug(
+                            "Getting api %s ems schedule details for device",
+                            api.apisession.nickname,
+                        )
+                        await api.get_ems_mode(
+                            identifier=site_id,
+                            fromFile=fromFile,
                         )
                 else:
                     # Note: get_device_load always seems to return SB1 schedule format, which does not contain useful values for the SB2+
@@ -1283,11 +1386,10 @@ async def poll_device_details(  # noqa: C901
                             deviceSn=sn,
                             fromFile=fromFile,
                         )
-                        # Fetch SB3+ station details and add to site details, ensure Power Dock systems queried also
-                        # NOTE: SB2 systems may respond on stations parms, but do not full support their changes
-                        if (device.get("generation") or 0) > 2 or int(
-                            api.sites.get(site_id, {}).get("power_site_type", 0)
-                        ) > 11:
+                        # Fetch SB3 station details and add to site details, ensure Power Dock systems queried also
+                        # NOTE: SB2 systems may respond on stations parms, but do not fully support the station parm changes
+                        # NOTE: SB Gen 4 or Home Backup systems may respond with wrong values and should be excluded since they have other parms
+                        if power_site_type == 13:
                             api._logger.debug(
                                 "Getting api %s station details for device",
                                 api.apisession.nickname,
@@ -1343,6 +1445,35 @@ async def poll_device_details(  # noqa: C901
                         deviceSn=sn,
                         fromFile=fromFile,
                     )
+            elif dev_type in ({SolixDeviceType.HOME_BACKUP.value} - exclude):
+                # Fetch Home Backup device parameters once per site
+                if (
+                    f"{site_id}_{SolixParmType.SOLARBANK_SOC.value}"
+                    not in queried_sites_parm
+                ):
+                    # add queried site ID and parm to skip same queries for other parallel devices in site
+                    queried_sites_parm.add(
+                        f"{site_id}_{SolixParmType.SOLARBANK_SOC.value}"
+                    )
+                    api._logger.debug(
+                        "Getting api %s soc details for device",
+                        api.apisession.nickname,
+                    )
+                    await api.get_device_parm(
+                        siteId=site_id,
+                        paramType=SolixParmType.SOLARBANK_SOC.value,
+                        deviceSn=sn,
+                        fromFile=fromFile,
+                    )
+                    # Fetch ems schedule once and add to each relevant device in site
+                    api._logger.debug(
+                        "Getting api %s ems schedule details for device",
+                        api.apisession.nickname,
+                    )
+                    await api.get_ems_mode(
+                        identifier=site_id,
+                        fromFile=fromFile,
+                    )
 
         # Fetch device type specific details, if device type not excluded
         if dev_type in ({SolixDeviceType.EV_CHARGER.value} - exclude):
@@ -1369,12 +1500,22 @@ async def poll_device_details(  # noqa: C901
                     await api.get_device_disaster(
                         identifier=sn, id_type=1, fromFile=fromFile
                     )
-                # Fetch PPS TOU plan (pps_use_time) attribute
                 # Only owned (admin) devices can query device attributes, shared devices have no permission (Anker Could Bug?)
+                # Fetch PPS TOU plan (pps_use_time) attribute
                 if device.get("is_admin"):
+                    attributes = ["ip_region", "currency"]
+                    if device.get("device_pn") in SolixDefaults.DEVICE_EMS:
+                        # new usage mode support through api calls
+                        await api.get_ems_mode(
+                            identifier=sn,
+                            fromFile=fromFile,
+                        )
+                    else:
+                        # legacy time of use support
+                        attributes.append("pps_use_time")
                     await api.get_device_attributes(
                         deviceSn=sn,
-                        attributes=["pps_use_time", "ip_region", "currency"],
+                        attributes=attributes,
                         fromFile=fromFile,
                     )
             # fetch account currency list once for TOU price unit options
@@ -1558,6 +1699,83 @@ async def poll_device_energy(  # noqa: C901
                 # save energy stats with sites dictionary
                 site["energy_details"] = energy
                 api.sites[site_id] = site
+        elif int(site.get("power_site_type", 0)) >= 15:
+            query_types = set()
+            site_type = site.get("site_type", "")
+            if not (
+                {
+                    site_type,
+                    f"{site_type}_energy",
+                }
+                & exclude
+            ):
+                query_types.add(SolixDeviceType.SOLARBANK.value)
+            if not (
+                {
+                    SolixDeviceType.SMARTMETER.value,
+                    ApiCategories.smartmeter_energy,
+                }
+                & exclude
+            ):
+                query_types.add(SolixDeviceType.SMARTMETER.value)
+            if not (
+                {
+                    SolixDeviceType.COMBINER_BOX.value,
+                }
+                & exclude
+            ):
+                query_types.add(SolixDeviceType.COMBINER_BOX.value)
+            api._logger.debug(
+                "Getting api %s energy details for site",
+                api.apisession.nickname,
+            )
+            # obtain previous energy details to check if yesterday must be queried as well
+            energy = site.get("energy_details") or {}
+            # delay actual time to allow the cloud server to finish update of previous day, since previous day will be queried only once
+            # Cloud server energy stat updates may be delayed by 2-3 minutes
+            # min Offset to last energy data, reduce query time by 5 minutes to ensure last record is made
+            energy_offset = (site.get("energy_offset_seconds") or 0) - 300
+            time: datetime = datetime.now().astimezone() + timedelta(
+                seconds=energy_offset
+            )
+            today = time.strftime("%Y-%m-%d")
+            yesterday = (time - timedelta(days=1)).strftime("%Y-%m-%d")
+            # Fetch energy from today or both days
+            data: dict = {}
+            both = bool(yesterday != (energy.get("last_period") or {}).get("date"))
+            data.update(
+                await api.energy_v2_daily(
+                    siteId=site_id,
+                    startDay=datetime.fromisoformat(
+                        yesterday if both else today
+                    ).astimezone(),
+                    numDays=2 if both else 1,
+                    dayTotals=True,
+                    devTypes=query_types,
+                    fromFile=fromFile,
+                )
+            )
+            # update site total statistics if returned from daily energy
+            if "statistics" in data:
+                site["statistics"] = data.pop("statistics")
+            if fromFile:
+                # get last date entries from file and replace date with yesterday and today for testing
+                days = len(data)
+                if days > 1:
+                    entry: dict = list(data.values())[days - 2]
+                    entry.update({"date": yesterday})
+                    energy["last_period"] = entry
+                if days > 0:
+                    entry: dict = list(data.values())[days - 1]
+                    entry.update({"date": today})
+                    energy["today"] = entry
+            else:
+                energy["today"] = data.get(today) or {}
+                if data.get(yesterday):
+                    energy["last_period"] = data.get(yesterday) or {}
+            # save energy stats with sites dictionary
+            site["energy_details"] = energy
+            api.sites[site_id] = site
         else:
             # build device types set for daily energy query, depending on device types found for balcony power sites
             # solarinfo will always be queried by daily energy and required for general solarbank site statistics

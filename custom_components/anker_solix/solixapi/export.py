@@ -47,7 +47,7 @@ from .mqttmap import SOLIXMQTTMAP
 from .mqtttypes import DeviceHexData
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
-VERSION: str = "3.9.2.0"
+VERSION: str = "3.9.3.0"
 
 
 class AnkerSolixApiExport:
@@ -623,20 +623,20 @@ class AnkerSolixApiExport:
             # loop through all found sites
             for site_id, site in self.api_power.sites.items():
                 self._logger.info("Exporting scene info...")
-                if site.get("system_type") == api.SolixDeviceType.HOME_BACKUP.value:
+                # Allways try to query V2 for newer site types, works as member but may fail on older or unsupported types
+                if site.get("power_site_type", 15) >= 15:
                     await self.query(
                         endpoint=API_ENDPOINTS["v2_scene_info"],
                         filename=f"{API_FILEPREFIXES['v2_scene_info']}_{self._randomize(site_id, 'site_id')}.json",
                         payload={"site_id": site_id},
                         replace=[(site_id, "<site_id>")],
                     )
-                else:
-                    await self.query(
-                        endpoint=API_ENDPOINTS["scene_info"],
-                        filename=f"{API_FILEPREFIXES['scene_info']}_{self._randomize(site_id, 'site_id')}.json",
-                        payload={"site_id": site_id},
-                        replace=[(site_id, "<site_id>")],
-                    )
+                await self.query(
+                    endpoint=API_ENDPOINTS["scene_info"],
+                    filename=f"{API_FILEPREFIXES['scene_info']}_{self._randomize(site_id, 'site_id')}.json",
+                    payload={"site_id": site_id},
+                    replace=[(site_id, "<site_id>")],
+                )
                 self._logger.info("Exporting CO2 ranking...")
                 await self.query(
                     endpoint=API_ENDPOINTS["get_co2_ranking"],
@@ -796,6 +796,21 @@ class AnkerSolixApiExport:
                     #         payload={"site_id": site_id, "start_time": "00:00", "end_time": "24:00", "type": parmtype},
                     #         replace=[(site_id, "<site_id>")],
                     #     )
+                # Additional exports for site types supporting EMS mode
+                if power_site_type >= 15:
+                    self._logger.info(
+                        "Exporting EMS mode settings...",
+                    )
+                    await self.query(
+                        endpoint=API_ENDPOINTS["get_ems_mode"],
+                        filename=f"{API_FILEPREFIXES['get_ems_mode']}_{self._randomize(site_id, 'site_id')}.json",
+                        payload={
+                            "identifier_id": site_id,
+                            "scenario_type": 2,
+                        },
+                        replace=[(site_id, "<site_id>")],
+                        admin=admin,
+                    )
 
                 for parmtype in [
                     "1",
@@ -883,7 +898,58 @@ class AnkerSolixApiExport:
                         },
                         replace=[(site_id, "<site_id>")],
                     )
-                # exporting more energy stats depending on system type
+                # exporting various energy stats for V2 power sites
+                if site.get("power_site_type", 15) >= 15:
+                    for stat_type in [
+                        "solarbank",
+                        "home_usage",
+                        "other_load",  # home usage subset
+                        "grid",
+                        "all_input",
+                        "pv_input",  # input subset
+                        "third_party_pv_input",  # input subset
+                        "diesel_input",  # input subset
+                        "third_party_diesel_input",  # input subset
+                    ]:
+                        self._logger.info(
+                            "Exporting site v2 energy data for %s...",
+                            stat_type.upper(),
+                        )
+                        # Day Totals
+                        await self.query(
+                            endpoint=API_ENDPOINTS["v2_energy_analysis"],
+                            filename=f"{API_FILEPREFIXES['v2_energy_' + stat_type]}_{self._randomize(site_id, 'site_id')}.json",
+                            payload={
+                                "site_id": site_id,
+                                "type": "week",
+                                "device_type": stat_type,
+                                "start_time": (
+                                    datetime.today().astimezone() - timedelta(days=1)
+                                ).strftime("%Y-%m-%d"),
+                                "end_time": datetime.today()
+                                .astimezone()
+                                .strftime("%Y-%m-%d"),
+                            },
+                            replace=[(site_id, "<site_id>")],
+                        )
+                        # Intraday
+                        await self.query(
+                            endpoint=API_ENDPOINTS["v2_energy_analysis"],
+                            filename=f"{API_FILEPREFIXES['v2_energy_' + stat_type]}_today_{self._randomize(site_id, 'site_id')}.json",
+                            payload={
+                                "site_id": site_id,
+                                "type": "day",
+                                "device_type": stat_type,
+                                "start_time": datetime.today()
+                                .astimezone()
+                                .strftime("%Y-%m-%d"),
+                                "end_time": datetime.today()
+                                .astimezone()
+                                .strftime("%Y-%m-%d"),
+                            },
+                            replace=[(site_id, "<site_id>")],
+                        )
+
                 # export device related data only for multi device systems
                 devs = [
                     key
@@ -1011,12 +1077,12 @@ class AnkerSolixApiExport:
                     admin=admin,
                 )
                 self._logger.info("Exporting fittings...")
-                # works only for site owners
+                # works only for device owners
                 await self.query(
                     endpoint=API_ENDPOINTS["get_device_fittings"],
                     filename=f"{API_FILEPREFIXES['get_device_fittings']}_{self._randomize(sn, '_sn')}.json",
-                    payload={"site_id": site_id, "device_sn": sn},
-                    replace=[(site_id, "<site_id>"), (sn, "<deviceSn>")],
+                    payload={"device_sn": sn},
+                    replace=[(sn, "<deviceSn>")],
                     admin=admin,
                 )
                 self._logger.info("Exporting load...")
@@ -1218,7 +1284,9 @@ class AnkerSolixApiExport:
                     # query screensavers once for all supported models
                     if screensavers is None:
                         screensavers = True
-                        for model in ["A2345"]:  # TODO(THEMES): Add models which really support web themes, "A91B2" does not
+                        for model in [
+                            "A2345"
+                        ]:  # TODO(THEMES): Add models which really support web themes, "A91B2" does not
                             self._logger.info(
                                 "Exporting screensavers for model '%s'...", model
                             )
@@ -1274,6 +1342,24 @@ class AnkerSolixApiExport:
                         payload={"device_sn": sn},
                         replace=[(sn, "<deviceSn>")],
                         admin=admin,
+                    )
+                # export device EMS mode for standalone device types supporting it
+                if device.get(
+                    "device_pn"
+                ) in SolixDefaults.DEVICE_EMS and not device.get("site_id"):
+                    self._logger.info(
+                        "Exporting device EMS mode for device %s SN %s...",
+                        device.get("name", ""),
+                        self._randomize(sn, "_sn"),
+                    )
+                    await self.query(
+                        endpoint=API_ENDPOINTS["get_ems_mode"],
+                        filename=f"{API_FILEPREFIXES['get_ems_mode']}_{self._randomize(sn, 'device_sn')}.json",
+                        payload={
+                            "identifier_id": sn,
+                            "scenario_type": 1,
+                        },
+                        replace=[(sn, "<deviceSn>")],
                     )
                 # export device energy for device types supporting it
                 if device.get("device_pn") in SolixDefaults.DEVICE_ENERGY:
@@ -1380,9 +1466,7 @@ class AnkerSolixApiExport:
                     admin=admin,
                 )
                 await self.query(
-                    endpoint=API_CHARGING_ENDPOINTS[
-                        "get_site_device_disaster_status"
-                    ],
+                    endpoint=API_CHARGING_ENDPOINTS["get_site_device_disaster_status"],
                     filename=f"{API_FILEPREFIXES['charging_get_site_device_disaster_status']}_{self._randomize(site_id, 'site_id')}.json",
                     payload={
                         "identifier_id": site_id,
@@ -1510,7 +1594,7 @@ class AnkerSolixApiExport:
                 dev_type = device.get("type")
 
                 # run only for appropriate devices and site owner
-                if charging_endpoints and dev_type  in [
+                if charging_endpoints and dev_type in [
                     api.SolixDeviceType.POWERPANEL.value,
                     api.SolixDeviceType.HOME_BACKUP.value,
                     api.SolixDeviceType.COMBINER_BOX.value,
@@ -1605,7 +1689,9 @@ class AnkerSolixApiExport:
                         endpoint=API_CHARGING_ENDPOINTS["get_installation_inspection"],
                         filename=f"{API_FILEPREFIXES['charging_get_installation_inspection']}_{self._randomize(sn, '_sn')}.json",
                         # site_id + sn payload verified on A17B1 owner account
-                        payload={"siteId": site_id, "sn": sn} if site_id else {"sn": sn},
+                        payload={"siteId": site_id, "sn": sn}
+                        if site_id
+                        else {"sn": sn},
                         replace=[(site_id, "<site_id>"), (sn, "<deviceSn>")],
                         admin=admin,
                     )
@@ -1976,7 +2062,7 @@ class AnkerSolixApiExport:
                             string.ascii_uppercase + string.digits, k=len(val)
                         )
                     )
-            elif ("bt_ble_" in key and key != "bt_ble_id") or "_mac" in key:
+            elif ("bt_ble_" in key) or "_mac" in key:  #  and key != "bt_ble_id"
                 # Handle values with and without ':'
                 temp = val.replace(":", "")
                 randomstr = self._randomdata.get(
@@ -2056,7 +2142,9 @@ class AnkerSolixApiExport:
                         "station_id",
                         "stationId",
                         "user_id",
+                        "owner_user_id",
                         "member_id",
+                        "group_id",
                         "vehicle_id",
                         "trace_id",
                         "bt_ble_",
@@ -2237,10 +2325,22 @@ class AnkerSolixApiExport:
                     # initialize randomized hex serrials
                     if self.randomized:
                         self._hexserials = {
-                            sn.encode().hex(): self._randomize(sn, "device_sn")
+                            serial.replace(":", "").encode().hex(): self._randomize(
+                                serial.replace(":", ""), key
+                            )
                             .encode()
                             .hex()
-                            for sn in self.api_power.devices
+                            for dev in self.api_power.devices.values()
+                            for key, serial in dev.items()
+                            if key in ["device_sn", "bt_ble_mac", "wifi_mac"]
+                        } | {
+                            serial.encode().hex(): self._randomize(serial, key)
+                            .encode()
+                            .hex()
+                            for dev in self.api_power.devices.values()
+                            for bms in dev.get("expansions", {}).values()
+                            for key, serial in bms.items()
+                            if key in ["device_sn", "bms_sn"]
                         }
                     for dev in mqttdevices:
                         sn = dev.get("device_sn", "")
@@ -2268,7 +2368,7 @@ class AnkerSolixApiExport:
                                 ]
                             ]:
                                 request_devices.add(sn)
-                        await asyncio.sleep(.1)
+                        await asyncio.sleep(0.1)
                     # wait at least first minute for messages without trigger
                     await asyncio.sleep(70)
                     # Ensure MQTT client is still connected
